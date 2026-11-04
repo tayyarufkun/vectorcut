@@ -28,6 +28,7 @@ Standard vectorizers (like Potrace or typical image-trace tools) wrap around the
 ## ✨ Features
 
 * **⚡️ Single-Line (Centerline) Extraction:** Converts thick raster strokes into genuine 1-pixel medial-axis single paths. No double cutting, no double plotting.
+* **✂️ Only Outer Contour (Silhouette / Die-Cut Mode):** Automatically seals enclosed shapes and eliminates internal details (eyes, facial features, inner strokes, hatchings) to produce a single continuous outer boundary cut line for stickers, laser badges, and CNC profiling.
 * **🧠 AI LineArt Extension (Multi-Color & Real-world Photos):**
   * Transforms full-color photos, illustrations, and 3D models into clean line art before tracing.
   * Powered by local pure-Rust ONNX inference (`tract-onnx`) with zero Python or C++ runtime overhead.
@@ -72,6 +73,17 @@ Choose between single medial-axis strokes for CNC routing/pen plotting or closed
 </p>
 
 > **Original Drawing** *(Left)* &nbsp;|&nbsp; **Single-Line Centerline** *(Middle: 1 stroke per stem, zero double-burns)* &nbsp;|&nbsp; **Outer Contour** *(Right: boundary silhouettes for cutting)*
+
+---
+
+### 3. ✂️ Only Outer Contour (Silhouette / Die-Cut Mode)
+When preparing artwork for laser cutting, stickers, acrylic stands, or wooden plaques, internal features (eyes, facial details, clothing seams) often ruin the cutout. Enabling **Only Outer Contour (Silhouette)** activates our pure-Rust flood-fill engine to isolate only the exterior silhouette:
+
+<p align="center">
+  <img src="docs/images/outer_contour_silhouette.png" alt="VectorCut Only Outer Contour Silhouette Mode" width="100%" />
+</p>
+
+> **🎨 Original Drawing** *(Left: mermaid character with facial features & body lines)* &nbsp;→&nbsp; **✂️ VectorCut Silhouette Mode** *(Right: 100% clean single outer boundary cut line, zero internal paths)*
 
 ---
 
