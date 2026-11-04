@@ -38,6 +38,7 @@
   let threshold: number = preferences.defaultThreshold || 210;
   let autocrop: boolean = preferences.defaultAutoCrop ?? true;
   let addFrame: boolean = preferences.defaultAddFrame ?? false;
+  let onlyOuter: boolean = preferences.defaultOnlyOuter ?? false;
   let useAi: boolean = false;
 
   let aiModelStatus: ModelStatus = { installed: false, path: "", size_mb: 0 };
@@ -57,6 +58,7 @@
     threshold = preferences.defaultThreshold;
     autocrop = preferences.defaultAutoCrop;
     addFrame = preferences.defaultAddFrame;
+    onlyOuter = preferences.defaultOnlyOuter ?? false;
 
     checkAiStatus();
 
@@ -229,6 +231,7 @@
         threshold,
         autocrop,
         addFrame,
+        onlyOuter,
         base64: originalDataUri || undefined,
         filePath: originalFilePath,
         useAi,
@@ -253,10 +256,11 @@
       ? originalFileName.replace(/\.[^/.]+$/, "")
       : "drawing";
 
-    const suffix =
-      mode === "centerline"
-        ? preferences.centerlineSuffix || "_centerline"
-        : preferences.outlineSuffix || "_outline";
+    const suffix = onlyOuter
+      ? preferences.outerSuffix || "_silhouette"
+      : mode === "centerline"
+      ? preferences.centerlineSuffix || "_centerline"
+      : preferences.outlineSuffix || "_outline";
 
     const suggested = `${baseName}${suffix}.svg`;
 
@@ -306,6 +310,7 @@
         bind:threshold
         bind:autocrop
         bind:addFrame
+        bind:onlyOuter
         bind:useAi
         aiInstalled={aiModelStatus.installed}
         {aiDownloading}

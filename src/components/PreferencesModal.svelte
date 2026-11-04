@@ -227,6 +227,24 @@
                   <span class="preview-badge">drawing{localPrefs.outlineSuffix || ""}.svg</span>
                 </div>
               </div>
+
+              <div class="row-divider"></div>
+
+              <div class="setting-row column-layout">
+                <div class="setting-meta">
+                  <span class="setting-title">{t(localPrefs.language, "prefOuterSuffix")}</span>
+                  <span class="setting-desc">{t(localPrefs.language, "prefOuterSuffixHint")}</span>
+                </div>
+                <div class="input-with-preview">
+                  <input
+                    type="text"
+                    class="modern-input"
+                    bind:value={localPrefs.outerSuffix}
+                    placeholder="_silhouette"
+                  />
+                  <span class="preview-badge">drawing{localPrefs.outerSuffix || ""}.svg</span>
+                </div>
+              </div>
             </div>
 
           <!-- 3. AI EKLENTİSİ (AI EXTENSION) -->

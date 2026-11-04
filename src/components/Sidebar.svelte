@@ -7,6 +7,7 @@
   export let threshold: number = 210;
   export let autocrop: boolean = true;
   export let addFrame: boolean = false;
+  export let onlyOuter: boolean = false;
   export let useAi: boolean = false;
   export let aiInstalled: boolean = false;
   export let aiDownloading: boolean = false;
@@ -39,6 +40,11 @@
 
   function toggleAddFrame(val: boolean) {
     addFrame = val;
+    onParamChange();
+  }
+
+  function toggleOnlyOuter(val: boolean) {
+    onlyOuter = val;
     onParamChange();
   }
 
@@ -129,6 +135,24 @@
         value={threshold}
         on:input={(e) => handleThreshold(Number(e.currentTarget.value))}
       />
+    </div>
+
+    <!-- Sadece Dış Çizgi (Silüet / En Dış Hat) -->
+    <div class="checkbox-group outer-group" class:active-group={onlyOuter}>
+      <label class="checkbox-label">
+        <input
+          type="checkbox"
+          checked={onlyOuter}
+          on:change={(e) => toggleOnlyOuter(e.currentTarget.checked)}
+        />
+        <svg viewBox="0 0 24 24" class="check-opt-icon outer-icon" class:active-icon={onlyOuter}>
+          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>
+        </svg>
+        <span class="outer-label-title" class:active-title={onlyOuter}>{t(language, "onlyOuterLabel")}</span>
+      </label>
+      <div class="checkbox-hint">
+        {t(language, "onlyOuterHint")}
+      </div>
     </div>
 
     <!-- Çerçeve & Kırpma Seçenekleri -->
@@ -344,6 +368,36 @@
     font-size: 0.7rem;
     color: var(--text-muted);
     margin-left: 24px;
+  }
+
+  .outer-group {
+    background: rgba(56, 189, 248, 0.03);
+    border-radius: 8px;
+    padding: 10px;
+    border: 1px solid rgba(56, 189, 248, 0.15);
+    margin-top: 14px;
+    transition: all 0.2s ease;
+  }
+  .outer-group.active-group {
+    background: rgba(56, 189, 248, 0.08);
+    border-color: rgba(56, 189, 248, 0.5);
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.18);
+  }
+  .outer-label-title {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text);
+    transition: color 0.15s;
+  }
+  .outer-label-title.active-title {
+    color: #38bdf8;
+    font-weight: 700;
+  }
+  .outer-icon {
+    transition: fill 0.15s;
+  }
+  .outer-icon.active-icon {
+    fill: #38bdf8;
   }
 
   .ai-group {

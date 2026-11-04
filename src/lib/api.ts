@@ -7,6 +7,7 @@ export interface ConvertOptions {
   threshold: number;
   autocrop: boolean;
   addFrame: boolean;
+  onlyOuter?: boolean;
   base64?: string;
   filePath?: string;
   useAi?: boolean;
@@ -48,6 +49,7 @@ export async function convertImage(options: ConvertOptions): Promise<ConvertResu
       threshold: options.threshold,
       autocrop: options.autocrop,
       add_frame: options.addFrame,
+      only_outer: options.onlyOuter || false,
       base64: options.base64,
       file_path: options.filePath,
       use_ai: options.useAi || false,

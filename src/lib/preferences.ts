@@ -2,10 +2,12 @@ export interface AppPreferences {
   language: "en" | "tr";
   centerlineSuffix: string;
   outlineSuffix: string;
+  outerSuffix: string;
   defaultCorners: "sharp" | "smooth";
   defaultThreshold: number;
   defaultAutoCrop: boolean;
   defaultAddFrame: boolean;
+  defaultOnlyOuter: boolean;
 }
 
 const STORAGE_KEY = "vectorcut_preferences_v1";
@@ -14,10 +16,12 @@ export const defaultPreferences: AppPreferences = {
   language: "en",
   centerlineSuffix: "_centerline",
   outlineSuffix: "_outline",
+  outerSuffix: "_silhouette",
   defaultCorners: "sharp",
   defaultThreshold: 210,
   defaultAutoCrop: true,
   defaultAddFrame: false,
+  defaultOnlyOuter: false,
 };
 
 export function loadPreferences(): AppPreferences {

@@ -23,6 +23,7 @@ pub struct ConvertRequest {
     pub autocrop: Option<bool>,
     pub add_frame: Option<bool>,
     pub use_ai: Option<bool>,
+    pub only_outer: Option<bool>,
     pub base64: Option<String>,
     pub file_path: Option<String>,
 }
@@ -68,6 +69,7 @@ fn convert_image(request: ConvertRequest) -> Result<ConvertResponse, String> {
     let should_autocrop = request.autocrop.unwrap_or(true);
     let add_frame = request.add_frame.unwrap_or(false);
     let use_ai = request.use_ai.unwrap_or(false);
+    let only_outer = request.only_outer.unwrap_or(false);
 
     // Baytları al
     let mut bytes = if let Some(b64) = request.base64 {
@@ -121,6 +123,7 @@ fn convert_image(request: ConvertRequest) -> Result<ConvertResponse, String> {
         mode,
         corners,
         add_frame,
+        only_outer,
     };
 
     let svg = tracer::trace_to_svg(&processed_binary, &options);

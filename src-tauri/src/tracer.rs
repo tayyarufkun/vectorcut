@@ -17,6 +17,7 @@ pub struct TraceOptions {
     pub mode: TraceMode,
     pub corners: CornerType,
     pub add_frame: bool,
+    pub only_outer: bool,
 }
 
 /// Zhang-Suen inceltme algoritması ile ikili görseldeki siyah çizgileri
@@ -410,13 +411,87 @@ fn points_to_sharp_svg_path(points: &[Point]) -> String {
     d
 }
 
-pub fn trace_to_svg(binary: &BinaryImage, options: &TraceOptions) -> String {
-    let raw_polylines = match options.mode {
-        TraceMode::Centerline => {
-            let skeleton = zhang_suen_thinning(binary);
-            trace_skeleton_polylines(&skeleton)
+/// Çizimin sadece en dış silüetini / çevre sınırını çıkarır.
+/// Dış arka plandan (kenarlardan) flood-fill yaparak dış pikselleri bulur,
+/// kapalı çizimlerin içindeki tüm boşlukları (göz, ağız, iç desenler vb.) doldurarak
+/// masif bir silüet maskesi üretir. Böylece sadece en dış çevre çizgisi izlenir.
+pub fn extract_outer_silhouette(binary: &BinaryImage) -> BinaryImage {
+    let w = binary.width;
+    let h = binary.height;
+
+    if w == 0 || h == 0 {
+        return binary.clone();
+    }
+
+    // Çizimin kenarlara yapışık olması durumunda dış akışın serbestçe dönmesi için 2 piksel pay
+    let pad = 2;
+    let pw = w + pad * 2;
+    let ph = h + pad * 2;
+
+    let mut is_solid = vec![false; pw * ph];
+    for y in 0..h {
+        for x in 0..w {
+            if binary.get(x, y) {
+                is_solid[(y + pad) * pw + (x + pad)] = true;
+            }
         }
-        TraceMode::Outline => trace_outline_polylines(binary),
+    }
+
+    // Dış arka planı bulmak için 4-bağlantılı BFS (Flood-fill)
+    let mut is_outside = vec![false; pw * ph];
+    let mut queue = std::collections::VecDeque::with_capacity(pw * 4);
+
+    is_outside[0] = true;
+    queue.push_back((0, 0));
+
+    let dx = [0, 0, 1, -1];
+    let dy = [1, -1, 0, 0];
+
+    while let Some((cx, cy)) = queue.pop_front() {
+        for i in 0..4 {
+            let nx = cx as isize + dx[i];
+            let ny = cy as isize + dy[i];
+
+            if nx >= 0 && nx < pw as isize && ny >= 0 && ny < ph as isize {
+                let unx = nx as usize;
+                let uny = ny as usize;
+                let idx = uny * pw + unx;
+
+                if !is_outside[idx] && !is_solid[idx] {
+                    is_outside[idx] = true;
+                    queue.push_back((unx, uny));
+                }
+            }
+        }
+    }
+
+    // Dışarıda kalmayan tüm pikseller silüet parçasıdır.
+    // İçteki tüm beyaz boşluklar ve iç çizgiler doldurularak tek ve masif bir silüet elde edilir.
+    let mut silhouette = BinaryImage::new(w, h, false);
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y + pad) * pw + (x + pad);
+            if !is_outside[idx] {
+                silhouette.set(x, y, true);
+            }
+        }
+    }
+
+    silhouette
+}
+
+pub fn trace_to_svg(binary: &BinaryImage, options: &TraceOptions) -> String {
+    let raw_polylines = if options.only_outer {
+        let silhouette = extract_outer_silhouette(binary);
+        trace_outline_polylines(&silhouette)
+    } else {
+        match options.mode {
+            TraceMode::Centerline => {
+                let skeleton = zhang_suen_thinning(binary);
+                trace_skeleton_polylines(&skeleton)
+            }
+            TraceMode::Outline => trace_outline_polylines(binary),
+        }
     };
 
     let epsilon = match options.corners {
@@ -504,6 +579,7 @@ mod tests {
             mode: TraceMode::Centerline,
             corners: CornerType::Sharp,
             add_frame: true,
+            only_outer: false,
         };
 
         let svg = trace_to_svg(&img, &opts);
@@ -511,5 +587,53 @@ mod tests {
         assert!(svg.contains("stroke=\"#000000\""), "Luban kesim rengi stroke=#000000 olmalı");
         assert!(svg.contains("fill=\"none\""), "Kesim çizgisi fill=none olmalı");
         assert!(svg.contains("<rect"), "Dış kesim çerçevesi eklenmeli");
+    }
+
+    #[test]
+    fn test_extract_outer_silhouette_isolates_only_outer_boundary() {
+        let mut img = BinaryImage::new(40, 40, false);
+        // Dış kapalı çerçeve (x: 5..35, y: 5..35) 2 piksel kalınlıkta
+        for x in 5..35 {
+            img.set(x, 5, true);
+            img.set(x, 6, true);
+            img.set(x, 33, true);
+            img.set(x, 34, true);
+        }
+        for y in 5..35 {
+            img.set(5, y, true);
+            img.set(6, y, true);
+            img.set(33, y, true);
+            img.set(34, y, true);
+        }
+
+        // İç detaylar (örneğin göz ve burun gibi çizimler)
+        for y in 18..22 {
+            for x in 18..22 {
+                img.set(x, y, true);
+            }
+        }
+
+        // 1. Normal outline modu: hem dış hem iç detayları çizer
+        let opts_normal = TraceOptions {
+            mode: TraceMode::Outline,
+            corners: CornerType::Sharp,
+            add_frame: false,
+            only_outer: false,
+        };
+        let svg_normal = trace_to_svg(&img, &opts_normal);
+        let normal_path_count = svg_normal.matches("<path").count();
+        // Normal modda dış hat, iç kenar ve ortadaki göz olmak üzere en az 3 path oluşur
+        assert!(normal_path_count >= 2, "Normal modda iç detaylar da vektörleşmeli, bulunan path: {}", normal_path_count);
+
+        // 2. Sadece Dış Çizgi (only_outer) modu: iç detayları temizler, sadece dış silüeti çıkarır
+        let opts_outer = TraceOptions {
+            mode: TraceMode::Outline,
+            corners: CornerType::Sharp,
+            add_frame: false,
+            only_outer: true,
+        };
+        let svg_outer = trace_to_svg(&img, &opts_outer);
+        let outer_path_count = svg_outer.matches("<path").count();
+        assert_eq!(outer_path_count, 1, "Sadece dış çizgi modunda yalnızca tek bir dış çevre çizgisi olmalı, bulunan: {}", outer_path_count);
     }
 }

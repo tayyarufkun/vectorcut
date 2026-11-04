@@ -18,3 +18,5 @@ src-tauri/Cargo.lock
 .tmp*
 *.bmp
 *.log
+
+local/
