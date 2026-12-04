@@ -8,6 +8,7 @@
   export let autocrop: boolean = true;
   export let addFrame: boolean = false;
   export let onlyOuter: boolean = false;
+  export let contourLevel: number = 100;
   export let useAi: boolean = false;
   export let aiInstalled: boolean = false;
   export let aiDownloading: boolean = false;
@@ -17,6 +18,15 @@
   export let onConvert: () => void;
   export let onParamChange: () => void;
   export let onDownloadAi: () => void;
+
+  let sliderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function triggerDebouncedChange() {
+    if (sliderDebounceTimer) clearTimeout(sliderDebounceTimer);
+    sliderDebounceTimer = setTimeout(() => {
+      onParamChange();
+    }, 140);
+  }
 
   function setMode(m: "centerline" | "outline") {
     mode = m;
@@ -30,7 +40,18 @@
 
   function handleThreshold(val: number) {
     threshold = val;
-    onParamChange();
+    triggerDebouncedChange();
+  }
+
+  function handleContourLevel(val: number, immediate: boolean = false) {
+    contourLevel = Math.max(0, Math.min(100, val));
+    onlyOuter = contourLevel === 0;
+    if (immediate) {
+      if (sliderDebounceTimer) clearTimeout(sliderDebounceTimer);
+      onParamChange();
+    } else {
+      triggerDebouncedChange();
+    }
   }
 
   function toggleAutoCrop(val: boolean) {
@@ -40,11 +61,6 @@
 
   function toggleAddFrame(val: boolean) {
     addFrame = val;
-    onParamChange();
-  }
-
-  function toggleOnlyOuter(val: boolean) {
-    onlyOuter = val;
     onParamChange();
   }
 
@@ -137,21 +153,75 @@
       />
     </div>
 
-    <!-- Sadece Dış Çizgi (Silüet / En Dış Hat) -->
-    <div class="checkbox-group outer-group" class:active-group={onlyOuter}>
-      <label class="checkbox-label">
-        <input
-          type="checkbox"
-          checked={onlyOuter}
-          on:change={(e) => toggleOnlyOuter(e.currentTarget.checked)}
-        />
-        <svg viewBox="0 0 24 24" class="check-opt-icon outer-icon" class:active-icon={onlyOuter}>
-          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>
-        </svg>
-        <span class="outer-label-title" class:active-title={onlyOuter}>{t(language, "onlyOuterLabel")}</span>
-      </label>
-      <div class="checkbox-hint">
-        {t(language, "onlyOuterHint")}
+    <!-- Dıştan İçe Çizim Seviyesi (En Dış Silüet -> İç Çizgiler) -->
+    <div class="checkbox-group outer-group" class:active-group={contourLevel < 100}>
+      <div class="slider-row" style="margin-bottom: 4px;">
+        <label for="contour-level-slider" class="contour-header-label">
+          <svg viewBox="0 0 24 24" class="check-opt-icon outer-icon" class:active-icon={contourLevel < 100}>
+            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>
+          </svg>
+          <span class="outer-label-title" class:active-title={contourLevel < 100}>
+            {t(language, "contourLevelLabel")}
+          </span>
+        </label>
+        <span class="level-badge" class:badge-outer={contourLevel === 0}>
+          {#if contourLevel === 0}
+            {t(language, "contourPresetOuter")} (0%)
+          {:else if contourLevel === 100}
+            {t(language, "contourPresetAll")} (100%)
+          {:else}
+            {contourLevel}%
+          {/if}
+        </span>
+      </div>
+
+      <input
+        id="contour-level-slider"
+        type="range"
+        min="0"
+        max="100"
+        step="1"
+        value={contourLevel}
+        on:input={(e) => handleContourLevel(Number(e.currentTarget.value), false)}
+      />
+
+      <div class="preset-row">
+        <button
+          type="button"
+          class="preset-chip"
+          class:active={contourLevel === 0}
+          on:click={() => handleContourLevel(0, true)}
+        >
+          {t(language, "contourPresetOuter")}
+        </button>
+        <button
+          type="button"
+          class="preset-chip"
+          class:active={contourLevel > 0 && contourLevel <= 40}
+          on:click={() => handleContourLevel(30, true)}
+        >
+          {t(language, "contourPresetMajor")}
+        </button>
+        <button
+          type="button"
+          class="preset-chip"
+          class:active={contourLevel > 40 && contourLevel < 100}
+          on:click={() => handleContourLevel(65, true)}
+        >
+          {t(language, "contourPresetMedium")}
+        </button>
+        <button
+          type="button"
+          class="preset-chip"
+          class:active={contourLevel === 100}
+          on:click={() => handleContourLevel(100, true)}
+        >
+          {t(language, "contourPresetAll")}
+        </button>
+      </div>
+
+      <div class="checkbox-hint" style="margin-left: 0; margin-top: 2px;">
+        {t(language, "contourLevelHint")}
       </div>
     </div>
 
@@ -398,6 +468,55 @@
   }
   .outer-icon.active-icon {
     fill: #38bdf8;
+  }
+  .contour-header-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .level-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--accent);
+    background: rgba(56, 189, 248, 0.12);
+    padding: 2px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .level-badge.badge-outer {
+    background: var(--accent);
+    color: #042f2e;
+  }
+  .preset-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+    margin-top: 2px;
+  }
+  .preset-chip {
+    padding: 4px 4px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    border-radius: 6px;
+    border: 1px solid var(--panel-border);
+    background: #111827;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    font-family: inherit;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .preset-chip:hover {
+    border-color: rgba(56, 189, 248, 0.5);
+    color: var(--text);
+  }
+  .preset-chip.active {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: var(--accent);
+    color: #38bdf8;
   }
 
   .ai-group {

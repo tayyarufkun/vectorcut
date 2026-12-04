@@ -39,6 +39,7 @@
   let autocrop: boolean = preferences.defaultAutoCrop ?? true;
   let addFrame: boolean = preferences.defaultAddFrame ?? false;
   let onlyOuter: boolean = preferences.defaultOnlyOuter ?? false;
+  let contourLevel: number = preferences.defaultContourLevel ?? (onlyOuter ? 0 : 100);
   let useAi: boolean = false;
 
   let aiModelStatus: ModelStatus = { installed: false, path: "", size_mb: 0 };
@@ -59,6 +60,7 @@
     autocrop = preferences.defaultAutoCrop;
     addFrame = preferences.defaultAddFrame;
     onlyOuter = preferences.defaultOnlyOuter ?? false;
+    contourLevel = preferences.defaultContourLevel ?? (onlyOuter ? 0 : 100);
 
     checkAiStatus();
 
@@ -231,7 +233,8 @@
         threshold,
         autocrop,
         addFrame,
-        onlyOuter,
+        onlyOuter: contourLevel === 0,
+        contourLevel,
         base64: originalDataUri || undefined,
         filePath: originalFilePath,
         useAi,
@@ -311,6 +314,7 @@
         bind:autocrop
         bind:addFrame
         bind:onlyOuter
+        bind:contourLevel
         bind:useAi
         aiInstalled={aiModelStatus.installed}
         {aiDownloading}

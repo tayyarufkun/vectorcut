@@ -18,6 +18,8 @@ pub struct TraceOptions {
     pub corners: CornerType,
     pub add_frame: bool,
     pub only_outer: bool,
+    /// 0 = sadece en dış silüet, 1..99 = en dıştan iç çizgilere kademeli seçim, 100 = tüm çizgiler
+    pub contour_level: u8,
 }
 
 /// Zhang-Suen inceltme algoritması ile ikili görseldeki siyah çizgileri
@@ -411,19 +413,153 @@ fn points_to_sharp_svg_path(points: &[Point]) -> String {
     d
 }
 
-/// Çizimin sadece en dış silüetini / çevre sınırını çıkarır.
-/// Dış arka plandan (kenarlardan) flood-fill yaparak dış pikselleri bulur,
-/// kapalı çizimlerin içindeki tüm boşlukları (göz, ağız, iç desenler vb.) doldurarak
-/// masif bir silüet maskesi üretir. Böylece sadece en dış çevre çizgisi izlenir.
-pub fn extract_outer_silhouette(binary: &BinaryImage) -> BinaryImage {
+/// Separable 1D genişletme (dilation) — O(W*H)
+fn morph_dilate(img: &BinaryImage, radius: usize) -> BinaryImage {
+    if radius == 0 || img.width == 0 || img.height == 0 {
+        return img.clone();
+    }
+    let w = img.width;
+    let h = img.height;
+
+    // Yatay geçiş (sliding window count)
+    let mut horiz = BinaryImage::new(w, h, false);
+    for y in 0..h {
+        let mut count = 0usize;
+        let init_end = radius.min(w - 1);
+        for x in 0..=init_end {
+            if img.get(x, y) {
+                count += 1;
+            }
+        }
+        for x in 0..w {
+            if count > 0 {
+                horiz.set(x, y, true);
+            }
+            if x >= radius && img.get(x - radius, y) {
+                count -= 1;
+            }
+            if x + radius + 1 < w && img.get(x + radius + 1, y) {
+                count += 1;
+            }
+        }
+    }
+
+    // Dikey geçiş
+    let mut out = BinaryImage::new(w, h, false);
+    for x in 0..w {
+        let mut count = 0usize;
+        let init_end = radius.min(h - 1);
+        for y in 0..=init_end {
+            if horiz.get(x, y) {
+                count += 1;
+            }
+        }
+        for y in 0..h {
+            if count > 0 {
+                out.set(x, y, true);
+            }
+            if y >= radius && horiz.get(x, y - radius) {
+                count -= 1;
+            }
+            if y + radius + 1 < h && horiz.get(x, y + radius + 1) {
+                count += 1;
+            }
+        }
+    }
+
+    out
+}
+
+/// Separable 1D aşındırma (erosion) — O(W*H)
+fn morph_erode(img: &BinaryImage, radius: usize) -> BinaryImage {
+    if radius == 0 || img.width == 0 || img.height == 0 {
+        return img.clone();
+    }
+    let w = img.width;
+    let h = img.height;
+
+    // Yatay geçiş: penceredeki tüm pikseller true olmalı (sınır dışı false sayılır)
+    let mut horiz = BinaryImage::new(w, h, false);
+    for y in 0..h {
+        let mut false_count = 0usize;
+        for dx in 0..=radius {
+            if dx >= w || !img.get(dx, y) {
+                false_count += 1;
+            }
+        }
+        // Sol taşma pikselleri false sayılır
+        false_count += radius;
+
+        for x in 0..w {
+            if false_count == 0 {
+                horiz.set(x, y, true);
+            }
+            // Pencereden çıkan sol piksel: x - radius
+            let leave_is_false = if x < radius {
+                true
+            } else {
+                !img.get(x - radius, y)
+            };
+            if leave_is_false {
+                false_count -= 1;
+            }
+            // Pencereye giren sağ piksel: x + radius + 1
+            let enter_is_false = if x + radius + 1 >= w {
+                true
+            } else {
+                !img.get(x + radius + 1, y)
+            };
+            if enter_is_false {
+                false_count += 1;
+            }
+        }
+    }
+
+    // Dikey geçiş
+    let mut out = BinaryImage::new(w, h, false);
+    for x in 0..w {
+        let mut false_count = 0usize;
+        for dy in 0..=radius {
+            if dy >= h || !horiz.get(x, dy) {
+                false_count += 1;
+            }
+        }
+        false_count += radius;
+
+        for y in 0..h {
+            if false_count == 0 {
+                out.set(x, y, true);
+            }
+            let leave_is_false = if y < radius {
+                true
+            } else {
+                !horiz.get(x, y - radius)
+            };
+            if leave_is_false {
+                false_count -= 1;
+            }
+            let enter_is_false = if y + radius + 1 >= h {
+                true
+            } else {
+                !horiz.get(x, y + radius + 1)
+            };
+            if enter_is_false {
+                false_count += 1;
+            }
+        }
+    }
+
+    out
+}
+
+/// Dıştan 4-bağlantılı flood-fill ile kapalı alanların içindeki tüm boşlukları doldurur.
+fn fill_interior_holes(binary: &BinaryImage) -> BinaryImage {
     let w = binary.width;
     let h = binary.height;
-
     if w == 0 || h == 0 {
         return binary.clone();
     }
 
-    // Çizimin kenarlara yapışık olması durumunda dış akışın serbestçe dönmesi için 2 piksel pay
     let pad = 2;
     let pw = w + pad * 2;
     let ph = h + pad * 2;
@@ -437,26 +573,22 @@ pub fn extract_outer_silhouette(binary: &BinaryImage) -> BinaryImage {
         }
     }
 
-    // Dış arka planı bulmak için 4-bağlantılı BFS (Flood-fill)
     let mut is_outside = vec![false; pw * ph];
     let mut queue = std::collections::VecDeque::with_capacity(pw * 4);
-
     is_outside[0] = true;
-    queue.push_back((0, 0));
+    queue.push_back((0usize, 0usize));
 
-    let dx = [0, 0, 1, -1];
-    let dy = [1, -1, 0, 0];
+    let dx = [0isize, 0, 1, -1];
+    let dy = [1isize, -1, 0, 0];
 
     while let Some((cx, cy)) = queue.pop_front() {
         for i in 0..4 {
             let nx = cx as isize + dx[i];
             let ny = cy as isize + dy[i];
-
             if nx >= 0 && nx < pw as isize && ny >= 0 && ny < ph as isize {
                 let unx = nx as usize;
                 let uny = ny as usize;
                 let idx = uny * pw + unx;
-
                 if !is_outside[idx] && !is_solid[idx] {
                     is_outside[idx] = true;
                     queue.push_back((unx, uny));
@@ -465,26 +597,258 @@ pub fn extract_outer_silhouette(binary: &BinaryImage) -> BinaryImage {
         }
     }
 
-    // Dışarıda kalmayan tüm pikseller silüet parçasıdır.
-    // İçteki tüm beyaz boşluklar ve iç çizgiler doldurularak tek ve masif bir silüet elde edilir.
-    let mut silhouette = BinaryImage::new(w, h, false);
+    let mut filled = BinaryImage::new(w, h, false);
     for y in 0..h {
         for x in 0..w {
             let idx = (y + pad) * pw + (x + pad);
             if !is_outside[idx] {
-                silhouette.set(x, y, true);
+                filled.set(x, y, true);
             }
         }
     }
 
-    silhouette
+    filled
+}
+
+/// Ana çizim dışındaki çok küçük gürültü beneklerini (speckles) temizler.
+fn remove_small_components(img: &BinaryImage, min_abs_area: usize) -> BinaryImage {
+    let w = img.width;
+    let h = img.height;
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+
+    let mut visited = vec![false; w * h];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut max_area = 0usize;
+
+    let dx = [-1isize, 0, 1, -1, 1, -1, 0, 1];
+    let dy = [-1isize, -1, -1, 0, 0, 1, 1, 1];
+
+    for y in 0..h {
+        for x in 0..w {
+            let start_idx = y * w + x;
+            if !img.data[start_idx] || visited[start_idx] {
+                continue;
+            }
+            let mut comp = Vec::new();
+            let mut queue = std::collections::VecDeque::new();
+            visited[start_idx] = true;
+            queue.push_back((x, y));
+
+            while let Some((cx, cy)) = queue.pop_front() {
+                comp.push(cy * w + cx);
+                for i in 0..8 {
+                    let nx = cx as isize + dx[i];
+                    let ny = cy as isize + dy[i];
+                    if nx >= 0 && nx < w as isize && ny >= 0 && ny < h as isize {
+                        let unx = nx as usize;
+                        let uny = ny as usize;
+                        let nidx = uny * w + unx;
+                        if img.data[nidx] && !visited[nidx] {
+                            visited[nidx] = true;
+                            queue.push_back((unx, uny));
+                        }
+                    }
+                }
+            }
+
+            if comp.len() > max_area {
+                max_area = comp.len();
+            }
+            components.push(comp);
+        }
+    }
+
+    if components.is_empty() {
+        return img.clone();
+    }
+
+    let area_threshold = min_abs_area.max(max_area / 200);
+    let mut out = BinaryImage::new(w, h, false);
+    for comp in components {
+        if comp.len() >= area_threshold || comp.len() == max_area {
+            for idx in comp {
+                out.data[idx] = true;
+            }
+        }
+    }
+    out
+}
+
+/// Çizimin sadece en dış silüetini / çevre sınırını çıkarır.
+/// Küçük kenar boşluklarını morfolojik kapama (dilate -> flood-fill -> erode) ile kapatır,
+/// kapalı çizimlerin içindeki tüm boşlukları (göz, pencere, iç desenler vb.) doldurur
+/// ve dış gürültü beneklerini temizleyerek masif, kesintisiz bir dış silüet maskesi üretir.
+pub fn extract_outer_silhouette(binary: &BinaryImage) -> BinaryImage {
+    let w = binary.width;
+    let h = binary.height;
+
+    if w == 0 || h == 0 {
+        return binary.clone();
+    }
+
+    // Yeterince büyük görsellerde 2px morfolojik kapama ile 1-4px'lik kenar kırıklarını kapat
+    let filled = if w >= 24 && h >= 24 {
+        let radius = 2usize;
+        // Kenarlara yapışık şekillerde erozyonun kenarı kesmemesi için geçici dolgu
+        let pad = radius + 1;
+        let pw = w + pad * 2;
+        let ph = h + pad * 2;
+        let mut padded = BinaryImage::new(pw, ph, false);
+        for y in 0..h {
+            for x in 0..w {
+                if binary.get(x, y) {
+                    padded.set(x + pad, y + pad, true);
+                }
+            }
+        }
+        let dilated = morph_dilate(&padded, radius);
+        let closed = fill_interior_holes(&dilated);
+        let eroded = morph_erode(&closed, radius);
+
+        let mut unpadded = BinaryImage::new(w, h, false);
+        for y in 0..h {
+            for x in 0..w {
+                if eroded.get(x + pad, y + pad) {
+                    unpadded.set(x, y, true);
+                }
+            }
+        }
+        unpadded
+    } else {
+        fill_interior_holes(binary)
+    };
+
+    if w >= 24 && h >= 24 {
+        remove_small_components(&filled, 25)
+    } else {
+        filled
+    }
+}
+
+/// Silüetin dış sınırından içeri doğru her pikselin derinlik mesafesini (BFS distance transform) hesaplar.
+fn compute_inward_distance(silhouette: &BinaryImage) -> (Vec<u16>, f64) {
+    let w = silhouette.width;
+    let h = silhouette.height;
+    let mut dist = vec![u16::MAX; w * h];
+    let mut queue = std::collections::VecDeque::new();
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if !silhouette.data[idx] {
+                dist[idx] = 0;
+                queue.push_back((x, y));
+            } else if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                dist[idx] = 1;
+                queue.push_back((x, y));
+            }
+        }
+    }
+
+    let dx = [0isize, 0, 1, -1];
+    let dy = [1isize, -1, 0, 0];
+    let mut max_d: u16 = 0;
+
+    while let Some((cx, cy)) = queue.pop_front() {
+        let cd = dist[cy * w + cx];
+        let nd = cd.saturating_add(1);
+        for i in 0..4 {
+            let nx = cx as isize + dx[i];
+            let ny = cy as isize + dy[i];
+            if nx >= 0 && nx < w as isize && ny >= 0 && ny < h as isize {
+                let unx = nx as usize;
+                let uny = ny as usize;
+                let nidx = uny * w + unx;
+                if dist[nidx] > nd {
+                    dist[nidx] = nd;
+                    if silhouette.data[nidx] && nd > max_d {
+                        max_d = nd;
+                    }
+                    queue.push_back((unx, uny));
+                }
+            }
+        }
+    }
+
+    (dist, max_d as f64)
+}
+
+fn polyline_metrics(
+    pts: &[Point],
+    depth_map: &[u16],
+    w: usize,
+    h: usize,
+) -> (f64, f64, f64, bool) {
+    if pts.len() < 2 {
+        return (0.0, 0.0, 0.0, false);
+    }
+
+    let mut arc_len = 0.0;
+    let mut min_x = f64::MAX;
+    let mut min_y = f64::MAX;
+    let mut max_x = f64::MIN;
+    let mut max_y = f64::MIN;
+    let mut depth_sum = 0.0;
+    let mut depth_cnt = 0usize;
+
+    for i in 0..pts.len() {
+        let (px, py) = pts[i];
+        if px < min_x { min_x = px; }
+        if px > max_x { max_x = px; }
+        if py < min_y { min_y = py; }
+        if py > max_y { max_y = py; }
+
+        if i > 0 {
+            let (ox, oy) = pts[i - 1];
+            arc_len += ((px - ox).powi(2) + (py - oy).powi(2)).sqrt();
+        }
+
+        let ix = (px.round() as isize).clamp(0, w.saturating_sub(1) as isize) as usize;
+        let iy = (py.round() as isize).clamp(0, h.saturating_sub(1) as isize) as usize;
+        let d = depth_map[iy * w + ix];
+        if d < u16::MAX {
+            depth_sum += d as f64;
+            depth_cnt += 1;
+        }
+    }
+
+    let bbox_diag = ((max_x - min_x).powi(2) + (max_y - min_y).powi(2)).sqrt();
+    let mean_depth = if depth_cnt > 0 {
+        depth_sum / depth_cnt as f64
+    } else {
+        0.0
+    };
+
+    let first = pts[0];
+    let last = pts[pts.len() - 1];
+    let end_dist = ((first.0 - last.0).powi(2) + (first.1 - last.1).powi(2)).sqrt();
+    let is_closed = end_dist <= 3.0 && pts.len() >= 4;
+
+    (arc_len, bbox_diag, mean_depth, is_closed)
 }
 
 pub fn trace_to_svg(binary: &BinaryImage, options: &TraceOptions) -> String {
-    let raw_polylines = if options.only_outer {
-        let silhouette = extract_outer_silhouette(binary);
-        trace_outline_polylines(&silhouette)
+    trace_to_svg_with_silhouette(binary, None, options)
+}
+
+pub fn trace_to_svg_with_silhouette(
+    binary: &BinaryImage,
+    silhouette_source: Option<&BinaryImage>,
+    options: &TraceOptions,
+) -> String {
+    let level = if options.only_outer && options.contour_level == 100 {
+        0
     } else {
+        options.contour_level.min(100)
+    };
+
+    let raw_polylines = if level == 0 {
+        let src = silhouette_source.unwrap_or(binary);
+        let silhouette = extract_outer_silhouette(src);
+        trace_outline_polylines(&silhouette)
+    } else if level >= 100 {
         match options.mode {
             TraceMode::Centerline => {
                 let skeleton = zhang_suen_thinning(binary);
@@ -492,6 +856,72 @@ pub fn trace_to_svg(binary: &BinaryImage, options: &TraceOptions) -> String {
             }
             TraceMode::Outline => trace_outline_polylines(binary),
         }
+    } else {
+        // Kademeli dıştan içe seçim (1..=99):
+        // 1. Her zaman temiz en dış silüeti taban olarak al
+        let src = silhouette_source.unwrap_or(binary);
+        let silhouette = extract_outer_silhouette(src);
+        let mut combined = trace_outline_polylines(&silhouette);
+
+        // 2. Silüet kenarından içeri doğru mesafe haritası çıkar
+        let (depth_map, max_depth) = compute_inward_distance(&silhouette);
+
+        // 3. İç çizgi adaylarını seçilen moda göre çıkar
+        let inner_candidates = match options.mode {
+            TraceMode::Centerline => {
+                let skeleton = zhang_suen_thinning(binary);
+                trace_skeleton_polylines(&skeleton)
+            }
+            TraceMode::Outline => trace_outline_polylines(binary),
+        };
+
+        let w = binary.width;
+        let h = binary.height;
+
+        // 4. Dış silüetle üst üste binen kopyaları ele, kalanları dıştan içe + yapısal büyüklüğe göre puanla
+        let mut scored: Vec<(f64, f64, Vec<Point>)> = Vec::with_capacity(inner_candidates.len());
+        let mut total_inner_len = 0.0;
+
+        for pts in inner_candidates {
+            let (arc_len, bbox_diag, mean_depth, is_closed) =
+                polyline_metrics(&pts, &depth_map, w, h);
+
+            // Çok kısa gürültü parçacıklarını veya dış silüetin birebir kopyasını atla
+            if arc_len < 3.0 || mean_depth <= 2.5 {
+                continue;
+            }
+
+            let norm_depth = if max_depth > 0.0 {
+                (mean_depth / max_depth).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let outer_proximity = 1.0 - norm_depth;
+            let closed_bonus = if is_closed { 1.25 } else { 1.0 };
+            let size_metric = (arc_len * bbox_diag.max(1.0).sqrt()).max(0.01);
+            let score = size_metric.powf(0.55) * (0.40 + 0.60 * outer_proximity) * closed_bonus;
+
+            total_inner_len += arc_len;
+            scored.push((score, arc_len, pts));
+        }
+
+        // En yüksek puanlı (en dışa yakın ve en belirgin yapısal) çizgiler önce
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let target_ratio = (level as f64 / 100.0).powf(1.35);
+        let target_len = total_inner_len * target_ratio;
+
+        let mut acc_len = 0.0;
+        for (idx, (_score, arc_len, pts)) in scored.into_iter().enumerate() {
+            if idx == 0 || acc_len < target_len {
+                combined.push(pts);
+                acc_len += arc_len;
+            } else {
+                break;
+            }
+        }
+
+        combined
     };
 
     let epsilon = match options.corners {
@@ -580,6 +1010,7 @@ mod tests {
             corners: CornerType::Sharp,
             add_frame: true,
             only_outer: false,
+            contour_level: 100,
         };
 
         let svg = trace_to_svg(&img, &opts);
@@ -619,6 +1050,7 @@ mod tests {
             corners: CornerType::Sharp,
             add_frame: false,
             only_outer: false,
+            contour_level: 100,
         };
         let svg_normal = trace_to_svg(&img, &opts_normal);
         let normal_path_count = svg_normal.matches("<path").count();
@@ -631,9 +1063,98 @@ mod tests {
             corners: CornerType::Sharp,
             add_frame: false,
             only_outer: true,
+            contour_level: 0,
         };
         let svg_outer = trace_to_svg(&img, &opts_outer);
         let outer_path_count = svg_outer.matches("<path").count();
         assert_eq!(outer_path_count, 1, "Sadece dış çizgi modunda yalnızca tek bir dış çevre çizgisi olmalı, bulunan: {}", outer_path_count);
+    }
+
+    #[test]
+    fn test_extract_outer_silhouette_closes_small_border_gaps() {
+        let mut img = BinaryImage::new(50, 50, false);
+        // Dış çerçeve: üst kenarda 3 piksel boşluk bırak
+        for x in 8..42 {
+            if !(24..=26).contains(&x) {
+                img.set(x, 8, true);
+                img.set(x, 9, true);
+            }
+            img.set(x, 40, true);
+            img.set(x, 41, true);
+        }
+        for y in 8..42 {
+            img.set(8, y, true);
+            img.set(9, y, true);
+            img.set(40, y, true);
+            img.set(41, y, true);
+        }
+        // İç detay
+        for y in 22..28 {
+            for x in 22..28 {
+                img.set(x, y, true);
+            }
+        }
+
+        let opts = TraceOptions {
+            mode: TraceMode::Outline,
+            corners: CornerType::Sharp,
+            add_frame: false,
+            only_outer: true,
+            contour_level: 0,
+        };
+        let svg = trace_to_svg(&img, &opts);
+        let path_count = svg.matches("<path").count();
+        assert_eq!(path_count, 1, "Küçük kenar boşlukları kapatılıp tek dış silüet üretilmeli, bulunan: {}", path_count);
+    }
+
+    #[test]
+    fn test_progressive_contour_levels_increase_detail() {
+        let mut img = BinaryImage::new(80, 80, false);
+        // Dış çerçeve (6..74)
+        for x in 6..74 {
+            img.set(x, 6, true);
+            img.set(x, 73, true);
+        }
+        for y in 6..74 {
+            img.set(6, y, true);
+            img.set(73, y, true);
+        }
+        // Orta boy iç kare (16..64)
+        for x in 16..64 {
+            img.set(x, 16, true);
+            img.set(x, 63, true);
+        }
+        for y in 16..64 {
+            img.set(16, y, true);
+            img.set(63, y, true);
+        }
+        // Küçük iç detay (36..44)
+        for x in 36..44 {
+            img.set(x, 36, true);
+            img.set(x, 43, true);
+        }
+        for y in 36..44 {
+            img.set(36, y, true);
+            img.set(43, y, true);
+        }
+
+        let count_at = |lvl: u8| {
+            let opts = TraceOptions {
+                mode: TraceMode::Outline,
+                corners: CornerType::Sharp,
+                add_frame: false,
+                only_outer: lvl == 0,
+                contour_level: lvl,
+            };
+            trace_to_svg(&img, &opts).matches("<path").count()
+        };
+
+        let c0 = count_at(0);
+        let c50 = count_at(50);
+        let c100 = count_at(100);
+
+        assert_eq!(c0, 1, "Seviye 0 sadece en dış silüeti çizmeli");
+        assert!(c50 >= c0, "Seviye 50 en az seviye 0 kadar çizgi içermeli");
+        assert!(c100 > c0, "Seviye 100 iç çizgileri de içermeli");
     }
 }

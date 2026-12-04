@@ -24,6 +24,7 @@ pub struct ConvertRequest {
     pub add_frame: Option<bool>,
     pub use_ai: Option<bool>,
     pub only_outer: Option<bool>,
+    pub contour_level: Option<u8>,
     pub base64: Option<String>,
     pub file_path: Option<String>,
 }
@@ -70,9 +71,13 @@ fn convert_image(request: ConvertRequest) -> Result<ConvertResponse, String> {
     let add_frame = request.add_frame.unwrap_or(false);
     let use_ai = request.use_ai.unwrap_or(false);
     let only_outer = request.only_outer.unwrap_or(false);
+    let contour_level = request
+        .contour_level
+        .unwrap_or(if only_outer { 0 } else { 100 })
+        .min(100);
 
     // Baytları al
-    let mut bytes = if let Some(b64) = request.base64 {
+    let orig_bytes = if let Some(b64) = request.base64 {
         let clean_b64 = if let Some(idx) = b64.find(',') {
             &b64[idx + 1..]
         } else {
@@ -88,8 +93,8 @@ fn convert_image(request: ConvertRequest) -> Result<ConvertResponse, String> {
     };
 
     // PDF Kontrolü
-    if pdf::is_pdf(&bytes) {
-        if let Ok(svg) = pdf::parse_pdf_to_svg(&bytes) {
+    if pdf::is_pdf(&orig_bytes) {
+        if let Ok(svg) = pdf::parse_pdf_to_svg(&orig_bytes) {
             return Ok(ConvertResponse {
                 success: true,
                 svg,
@@ -99,34 +104,76 @@ fn convert_image(request: ConvertRequest) -> Result<ConvertResponse, String> {
         }
     }
 
-    // AI LineArt Ön İşleme (Eğer seçilmişse)
-    if use_ai {
-        if let Ok(processed_bytes) = ai_lineart::run_ai_lineart(&bytes) {
-            bytes = processed_bytes;
+    // Dış silüet / kademeli mod için orijinal renkli/şeffaf görselden gerçek ön-plan maskesi çıkar
+    let fg_mask = if contour_level < 100 {
+        image_proc::extract_foreground_mask(&orig_bytes, threshold).ok()
+    } else {
+        None
+    };
+
+    // AI LineArt Ön İşleme (Eğer seçilmişse ve iç çizgilere ihtiyaç varsa)
+    let detail_bytes = if use_ai && contour_level > 0 {
+        match ai_lineart::run_ai_lineart(&orig_bytes) {
+            Ok(processed_bytes) => processed_bytes,
+            Err(_) => orig_bytes.clone(),
         }
-    }
+    } else {
+        orig_bytes
+    };
 
     // 1. Görüntüyü ikili haritaya (Binary) dönüştür
-    let binary = image_proc::process_to_binary(&bytes, threshold)?;
+    let binary = image_proc::process_to_binary(&detail_bytes, threshold)?;
 
-    // 2. Otomatik Kırpma (Autocrop)
-    let (processed_binary, (_x, _y, w, h)) = if should_autocrop {
-        autocrop::autocrop(&binary, 2)
+    // Silüet kaynağı: ön-plan maskesi + ikili çizgilerin birleşimi (aynı boyuttaysa)
+    let combined_silhouette_src = fg_mask.map(|mut fg| {
+        if fg.width == binary.width && fg.height == binary.height {
+            for i in 0..fg.data.len() {
+                if binary.data[i] {
+                    fg.data[i] = true;
+                }
+            }
+        }
+        fg
+    });
+
+    // 2. Otomatik Kırpma (Autocrop) — silüet maskesi ile ikili çizimi aynı dikdörtgene hizala
+    let (processed_binary, processed_silhouette, (_x, _y, w, h)) = if should_autocrop {
+        if contour_level == 0 {
+            if let Some(ref sil_src) = combined_silhouette_src {
+                let (cropped_sil, rect) = autocrop::autocrop(sil_src, 2);
+                let cropped_bin = autocrop::crop_rect(&binary, rect);
+                (cropped_bin, Some(cropped_sil), rect)
+            } else {
+                let (cropped_bin, rect) = autocrop::autocrop(&binary, 2);
+                (cropped_bin, None, rect)
+            }
+        } else {
+            let (cropped_bin, rect) = autocrop::autocrop(&binary, 2);
+            let cropped_sil = combined_silhouette_src
+                .as_ref()
+                .map(|s| autocrop::crop_rect(s, rect));
+            (cropped_bin, cropped_sil, rect)
+        }
     } else {
         let w = binary.width;
         let h = binary.height;
-        (binary, (0, 0, w, h))
+        (binary, combined_silhouette_src, (0, 0, w, h))
     };
 
-    // 3. Tek Hat (Centerline) veya Kontur (Outline) Vektörleştirme
+    // 3. Tek Hat (Centerline) veya Kontur (Outline) + Dıştan İçe Seviye Vektörleştirme
     let options = TraceOptions {
         mode,
         corners,
         add_frame,
-        only_outer,
+        only_outer: contour_level == 0,
+        contour_level,
     };
 
-    let svg = tracer::trace_to_svg(&processed_binary, &options);
+    let svg = tracer::trace_to_svg_with_silhouette(
+        &processed_binary,
+        processed_silhouette.as_ref(),
+        &options,
+    );
 
     Ok(ConvertResponse {
         success: true,

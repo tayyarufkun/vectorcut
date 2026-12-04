@@ -149,28 +149,54 @@ pub fn smart_edge_detection(image_bytes: &[u8]) -> Result<DynamicImage, String> 
         .map_err(|e| format!("Görsel çözülemedi: {}", e))?;
 
     let (w, h) = img.dimensions();
-    let gray = img.to_luma8();
-    let mut edges = GrayImage::new(w, h);
+    let rgba = img.to_rgba8();
+    // Beyaz arka plan ile başlat (kenar piksellerinin siyah çerçeve oluşturmasını önler)
+    let mut edges = GrayImage::from_pixel(w, h, Luma([255u8]));
 
-    // Beyaz arka plan üzerine siyah çizgiler (LineArt stili)
-    for y in 1..h.saturating_sub(1) {
-        for x in 1..w.saturating_sub(1) {
-            // Sobel Gradient X & Y
-            let p00 = gray.get_pixel(x - 1, y - 1)[0] as f32;
-            let p01 = gray.get_pixel(x - 1, y)[0] as f32;
-            let p02 = gray.get_pixel(x - 1, y + 1)[0] as f32;
-            let p20 = gray.get_pixel(x + 1, y - 1)[0] as f32;
-            let p21 = gray.get_pixel(x + 1, y)[0] as f32;
-            let p22 = gray.get_pixel(x + 1, y + 1)[0] as f32;
+    if w < 3 || h < 3 {
+        return Ok(DynamicImage::ImageLuma8(edges));
+    }
 
-            let p10 = gray.get_pixel(x, y - 1)[0] as f32;
-            let p12 = gray.get_pixel(x, y + 1)[0] as f32;
+    // Şeffaflığı beyaz zemin üzerine harmanlanmış RGB tamponu
+    let mut rgb = vec![[255.0f32; 3]; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let p = rgba.get_pixel(x, y);
+            let a = p[3] as f32 / 255.0;
+            let idx = (y * w + x) as usize;
+            rgb[idx] = [
+                p[0] as f32 * a + 255.0 * (1.0 - a),
+                p[1] as f32 * a + 255.0 * (1.0 - a),
+                p[2] as f32 * a + 255.0 * (1.0 - a),
+            ];
+        }
+    }
 
-            let gx = (p20 + 2.0 * p21 + p22) - (p00 + 2.0 * p01 + p02);
-            let gy = (p02 + 2.0 * p12 + p22) - (p00 + 2.0 * p10 + p20);
+    let sample = |x: u32, y: u32, c: usize| -> f32 { rgb[(y * w + x) as usize][c] };
 
-            let magnitude = (gx * gx + gy * gy).sqrt();
-            let val = if magnitude > 45.0 { 0u8 } else { 255u8 };
+    // Renk kanalları bazlı Sobel (aynı parlaklıktaki farklı renk sınırlarını da yakalar)
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let mut max_mag = 0.0f32;
+            for c in 0..3 {
+                let p00 = sample(x - 1, y - 1, c);
+                let p01 = sample(x - 1, y, c);
+                let p02 = sample(x - 1, y + 1, c);
+                let p20 = sample(x + 1, y - 1, c);
+                let p21 = sample(x + 1, y, c);
+                let p22 = sample(x + 1, y + 1, c);
+                let p10 = sample(x, y - 1, c);
+                let p12 = sample(x, y + 1, c);
+
+                let gx = (p20 + 2.0 * p21 + p22) - (p00 + 2.0 * p01 + p02);
+                let gy = (p02 + 2.0 * p12 + p22) - (p00 + 2.0 * p10 + p20);
+                let mag = (gx * gx + gy * gy).sqrt();
+                if mag > max_mag {
+                    max_mag = mag;
+                }
+            }
+
+            let val = if max_mag > 65.0 { 0u8 } else { 255u8 };
             edges.put_pixel(x, y, Luma([val]));
         }
     }

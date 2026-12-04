@@ -55,6 +55,18 @@ pub fn autocrop(
     (cropped, (x0, y0, new_w, new_h))
 }
 
+/// Verilen (x0, y0, w, h) dikdörtgenine göre başka bir BinaryImage'i aynı koordinatlara kırpar.
+pub fn crop_rect(binary: &BinaryImage, rect: (usize, usize, usize, usize)) -> BinaryImage {
+    let (x0, y0, new_w, new_h) = rect;
+    let mut cropped = BinaryImage::new(new_w, new_h, false);
+    for y in 0..new_h {
+        for x in 0..new_w {
+            cropped.set(x, y, binary.get(x0 + x, y0 + y));
+        }
+    }
+    cropped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

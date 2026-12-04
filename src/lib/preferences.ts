@@ -8,6 +8,7 @@ export interface AppPreferences {
   defaultAutoCrop: boolean;
   defaultAddFrame: boolean;
   defaultOnlyOuter: boolean;
+  defaultContourLevel: number;
 }
 
 const STORAGE_KEY = "vectorcut_preferences_v1";
@@ -22,6 +23,7 @@ export const defaultPreferences: AppPreferences = {
   defaultAutoCrop: true,
   defaultAddFrame: false,
   defaultOnlyOuter: false,
+  defaultContourLevel: 100,
 };
 
 export function loadPreferences(): AppPreferences {
@@ -29,7 +31,11 @@ export function loadPreferences(): AppPreferences {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return { ...defaultPreferences, ...parsed };
+      const merged = { ...defaultPreferences, ...parsed };
+      if (parsed.defaultContourLevel === undefined && parsed.defaultOnlyOuter === true) {
+        merged.defaultContourLevel = 0;
+      }
+      return merged;
     }
   } catch (e) {
     console.warn("Preferences could not be loaded from localStorage:", e);
